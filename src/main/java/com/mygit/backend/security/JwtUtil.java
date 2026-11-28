@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.UUID;
 
 @Component
 public class JwtUtil {
@@ -26,7 +27,12 @@ public class JwtUtil {
     }
 
     public String create(Long userId, String username) {
+        return create(userId, username, UUID.randomUUID().toString());
+    }
+
+    public String create(Long userId, String username, String sessionId) {
         return Jwts.builder()
+                .id(sessionId)
                 .subject(String.valueOf(userId))
                 .claim("username", username)
                 .issuedAt(new Date())
@@ -42,5 +48,14 @@ public class JwtUtil {
                 .parseSignedClaims(token)
                 .getPayload();
         return new CustomUser(Long.valueOf(c.getSubject()), c.get("username", String.class));
+    }
+
+    public String extractSessionId(String token) {
+        Claims c = Jwts.parser()
+                .verifyWith(key)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+        return c.getId();
     }
 }

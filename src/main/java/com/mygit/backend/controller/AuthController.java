@@ -6,9 +6,12 @@ import com.mygit.backend.dto.AuthResponse;
 import com.mygit.backend.dto.LoginReq;
 import com.mygit.backend.dto.RegisterReq;
 import com.mygit.backend.model.User;
+import com.mygit.backend.model.UserSession;
 import com.mygit.backend.repository.UserRepository;
+import com.mygit.backend.repository.UserSessionRepository;
 import com.mygit.backend.security.CustomUser;
 import com.mygit.backend.security.JwtUtil;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -46,8 +49,25 @@ public class AuthController {
     @Autowired
     private JwtUtil jwt;
 
+    @Autowired
+    private UserSessionRepository userSessions;
+
+    private String issueSessionToken(User u, HttpServletRequest request) {
+        String sessionId = UUID.randomUUID().toString();
+        UserSession session = new UserSession();
+        session.setUser(u);
+        session.setSessionId(sessionId);
+        String ua = request != null ? request.getHeader("User-Agent") : null;
+        if (ua != null && ua.length() > 250) ua = ua.substring(0, 250);
+        session.setUserAgent(ua != null && !ua.isBlank() ? ua : "Unknown Browser / CLI");
+        String ip = request != null ? request.getRemoteAddr() : null;
+        session.setIpAddress(ip != null ? ip : "unknown");
+        userSessions.save(session);
+        return jwt.create(u.getId(), u.getUsername(), sessionId);
+    }
+
     @PostMapping("/register")
-    public ResponseEntity<?> register(@Valid @RequestBody RegisterReq r) {
+    public ResponseEntity<?> register(@Valid @RequestBody RegisterReq r, HttpServletRequest request) {
         if (users.existsByEmail(r.email())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Email taken"));
         }
@@ -61,19 +81,19 @@ public class AuthController {
         u.setPasswordHash(encoder.encode(r.password()));
         users.save(u);
 
-        String token = jwt.create(u.getId(), u.getUsername());
+        String token = issueSessionToken(u, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(new AuthResponse(token, u.getId(), u.getUsername(), u.getEmail()));
     }
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@Valid @RequestBody LoginReq r) {
+    public ResponseEntity<?> login(@Valid @RequestBody LoginReq r, HttpServletRequest request) {
         User u = users.findByEmail(r.email()).orElse(null);
         if (u == null || !encoder.matches(r.password(), u.getPasswordHash())) {
             // Constant response against account enumeration attacks
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Invalid credentials"));
         }
 
-        String token = jwt.create(u.getId(), u.getUsername());
+        String token = issueSessionToken(u, request);
         return ResponseEntity.ok(new AuthResponse(token, u.getId(), u.getUsername(), u.getEmail()));
     }
 
@@ -99,7 +119,7 @@ public class AuthController {
      * auto-provisioning a mygit account for first-time Google/OAuth users.
      */
     @PostMapping("/clerk-exchange")
-    public ResponseEntity<?> exchangeClerkSession(@RequestBody Map<String, String> body) {
+    public ResponseEntity<?> exchangeClerkSession(@RequestBody Map<String, String> body, HttpServletRequest request) {
         String clerkToken = body != null ? body.get("clerkToken") : null;
         String email = body != null && body.get("email") != null ? body.get("email").trim().toLowerCase() : "";
         String requestedUsername = body != null && body.get("username") != null ? body.get("username").trim() : "";
@@ -134,7 +154,7 @@ public class AuthController {
             u = users.save(u);
         }
 
-        String token = jwt.create(u.getId(), u.getUsername());
+        String token = issueSessionToken(u, request);
         return ResponseEntity.ok(new AuthResponse(token, u.getId(), u.getUsername(), u.getEmail()));
     }
 

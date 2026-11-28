@@ -3,6 +3,7 @@ package com.mygit.backend.controller;
 import com.mygit.backend.model.*;
 import com.mygit.backend.repository.*;
 import com.mygit.backend.security.CustomUser;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
@@ -43,6 +44,19 @@ public class DashboardController {
     @Autowired private DiscussionRepository discussions;
     @Autowired private DiscussionCommentRepository discussionComments;
     @Autowired private NotificationStateRepository notificationStates;
+    @Autowired private UserSessionRepository userSessions;
+
+    private static List<String> parsePinnedRepos(User user) {
+        if (user.getPinnedRepos() == null || user.getPinnedRepos().isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(user.getPinnedRepos().split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .limit(6)
+                .toList();
+    }
     @Autowired private GitObjectRepository gitObjects;
     @Autowired private GitRefRepository gitRefs;
     @Autowired private RepoAccessRequestRepository accessRequests;
@@ -397,6 +411,7 @@ public class DashboardController {
         response.put("notifications", filteredNotifications.stream().limit(40).toList());
         response.put("profile", profile);
         response.put("settings", settings);
+        response.put("pinnedRepos", parsePinnedRepos(user));
 
         return ResponseEntity.ok(response);
     }
@@ -429,6 +444,88 @@ public class DashboardController {
         profile.put("website", user.getWebsite());
         profile.put("createdAt", user.getCreatedAt());
         return ResponseEntity.ok(profile);
+    }
+
+    @Transactional
+    @PutMapping(value = "/api/user/pinned-repos", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> updatePinnedRepos(
+            @AuthenticationPrincipal CustomUser principal,
+            @RequestBody Map<String, List<String>> body
+    ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required"));
+        }
+        User user = users.findById(principal.getId()).orElse(null);
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found"));
+        }
+        List<String> requested = body != null && body.get("repoNames") != null ? body.get("repoNames") : List.of();
+        Set<String> ownedNames = repos.findByOwnerId(user.getId())
+                .stream()
+                .map(Repository::getName)
+                .collect(Collectors.toSet());
+        List<String> cleaned = requested.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(ownedNames::contains)
+                .distinct()
+                .limit(6)
+                .toList();
+        user.setPinnedRepos(String.join(",", cleaned));
+        users.save(user);
+        return ResponseEntity.ok(Map.of("pinnedRepos", cleaned));
+    }
+
+    @Transactional(readOnly = true)
+    @GetMapping(value = "/api/user/sessions", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> listSessions(
+            @AuthenticationPrincipal CustomUser principal,
+            HttpServletRequest request
+    ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required"));
+        }
+        User user = users.findById(principal.getId()).orElse(null);
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found"));
+        }
+        String currentSid = request != null ? (String) request.getAttribute("mygitSessionId") : null;
+        List<Map<String, Object>> result = userSessions.findByUserAndRevokedFalseOrderByLastActiveAtDesc(user)
+                .stream()
+                .map(s -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", s.getId());
+                    m.put("userAgent", s.getUserAgent());
+                    m.put("ipAddress", s.getIpAddress());
+                    m.put("createdAt", s.getCreatedAt());
+                    m.put("lastActiveAt", s.getLastActiveAt());
+                    m.put("current", currentSid != null && currentSid.equals(s.getSessionId()));
+                    return m;
+                })
+                .toList();
+        return ResponseEntity.ok(result);
+    }
+
+    @Transactional
+    @DeleteMapping(value = "/api/user/sessions/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> revokeSession(
+            @AuthenticationPrincipal CustomUser principal,
+            @PathVariable Long id
+    ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Authentication required"));
+        }
+        User user = users.findById(principal.getId()).orElse(null);
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found"));
+        }
+        UserSession session = userSessions.findByIdAndUser(id, user).orElse(null);
+        if (session == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "Session not found"));
+        }
+        session.setRevoked(true);
+        userSessions.save(session);
+        return ResponseEntity.ok(Map.of("revoked", true, "id", id));
     }
 
     @Transactional(readOnly = true)

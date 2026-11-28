@@ -44,6 +44,9 @@ public class User {
     @Column(columnDefinition = "boolean default false")
     private Boolean weeklyDigest = false;
 
+    @Column(length = 1000)
+    private String pinnedRepos;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -151,5 +154,13 @@ public class User {
 
     public void setWeeklyDigest(boolean weeklyDigest) {
         this.weeklyDigest = weeklyDigest;
+    }
+
+    public String getPinnedRepos() {
+        return pinnedRepos;
+    }
+
+    public void setPinnedRepos(String pinnedRepos) {
+        this.pinnedRepos = pinnedRepos;
     }
 }

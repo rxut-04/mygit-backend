@@ -1,7 +1,9 @@
 package com.mygit.backend.security;
 
 import com.mygit.backend.model.PersonalAccessToken;
+import com.mygit.backend.model.UserSession;
 import com.mygit.backend.repository.PersonalAccessTokenRepository;
+import com.mygit.backend.repository.UserSessionRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,6 +30,9 @@ public class JwtFilter extends OncePerRequestFilter {
 
     @Autowired
     private PersonalAccessTokenRepository patRepository;
+
+    @Autowired
+    private UserSessionRepository userSessionRepository;
 
     private static String sha256Hex(String input) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -57,6 +62,19 @@ public class JwtFilter extends OncePerRequestFilter {
                     }
                 } else {
                     CustomUser u = jwtUtil.parse(token);
+                    String sessionId = jwtUtil.extractSessionId(token);
+                    if (sessionId != null) {
+                        UserSession session = userSessionRepository.findBySessionId(sessionId).orElse(null);
+                        if (session != null && session.isRevoked()) {
+                            chain.doFilter(req, res);
+                            return;
+                        }
+                        if (session != null && session.getLastActiveAt().isBefore(LocalDateTime.now().minusMinutes(1))) {
+                            session.setLastActiveAt(LocalDateTime.now());
+                            userSessionRepository.save(session);
+                        }
+                        req.setAttribute("mygitSessionId", sessionId);
+                    }
                     var auth = new UsernamePasswordAuthenticationToken(u, null, List.of());
                     auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(req));
                     SecurityContextHolder.getContext().setAuthentication(auth);
