@@ -1,8 +1,11 @@
 package com.mygit.backend.controller;
 
+import com.mygit.backend.model.Repository;
 import com.mygit.backend.model.RepositoryCommit;
 import com.mygit.backend.model.User;
 import com.mygit.backend.repository.RepositoryCommitRepository;
+import com.mygit.backend.repository.RepositoryRepository;
+import com.mygit.backend.repository.RepositoryStarRepository;
 import com.mygit.backend.repository.UserRepository;
 import com.mygit.backend.security.CustomUser;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +32,12 @@ public class UserController {
 
     @Autowired
     private RepositoryCommitRepository repoCommits;
+
+    @Autowired
+    private RepositoryRepository repos;
+
+    @Autowired
+    private RepositoryStarRepository stars;
 
     /**
      * Get contribution activity for a user (or authenticated user).
@@ -106,5 +115,75 @@ public class UserController {
         resp.put("daily", daily);
 
         return ResponseEntity.ok(resp);
+    }
+
+    /**
+     * Global developer leaderboard across all registered users.
+     */
+    @Transactional(readOnly = true)
+    @GetMapping(value = "/api/leaderboard", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> getLeaderboard() {
+        List<User> allUsers = users.findAll();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime sinceYear = now.minusDays(365);
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (User u : allUsers) {
+            List<Repository> userRepos = repos.findByOwnerId(u.getId());
+            int reposCount = userRepos.size();
+            long publicReposCount = userRepos.stream().filter(r -> !r.isPrivate()).count();
+            long starsCount = stars.countStarsEarnedByOwnerId(u.getId());
+            List<RepositoryCommit> commits = repoCommits.findByOwnerIdSince(u.getId(), sinceYear);
+            int commitsCount = commits.size();
+
+            // 8 weekly buckets for sparkline + recent 14d vs prior 14d momentum %
+            int[] buckets = new int[8];
+            int recent14 = 0;
+            int prior14 = 0;
+            for (RepositoryCommit c : commits) {
+                LocalDateTime ts = c.getAuthoredAt();
+                if (ts == null) continue;
+                long daysAgo = Math.max(0, java.time.Duration.between(ts, now).toDays());
+                if (daysAgo < 14) recent14++;
+                else if (daysAgo < 28) prior14++;
+                if (daysAgo < 56) {
+                    int idx = 7 - (int) (daysAgo / 7);
+                    if (idx >= 0 && idx < 8) buckets[idx]++;
+                }
+            }
+            double trend = prior14 == 0
+                    ? (recent14 > 0 ? Math.min(99.0, recent14 * 12.5) : 0.0)
+                    : Math.round(((recent14 - prior14) * 100.0 / prior14) * 100.0) / 100.0;
+
+            long score = commitsCount * 10L + starsCount * 5L + reposCount * 3L;
+            List<Integer> points = new ArrayList<>(8);
+            for (int b : buckets) points.add(b);
+
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("username", u.getUsername());
+            row.put("fullName", u.getFullName() != null ? u.getFullName() : u.getUsername());
+            row.put("reposCount", reposCount);
+            row.put("publicReposCount", publicReposCount);
+            row.put("commitsCount", commitsCount);
+            row.put("starsCount", starsCount);
+            row.put("score", score);
+            row.put("trend", trend);
+            row.put("points", points);
+            rows.add(row);
+        }
+
+        rows.sort((a, b) -> {
+            int cmp = Long.compare(((Number) b.get("score")).longValue(), ((Number) a.get("score")).longValue());
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(((Number) b.get("commitsCount")).intValue(), ((Number) a.get("commitsCount")).intValue());
+            if (cmp != 0) return cmp;
+            return String.valueOf(a.get("username")).compareToIgnoreCase(String.valueOf(b.get("username")));
+        });
+
+        for (int i = 0; i < rows.size(); i++) {
+            rows.get(i).put("rank", i + 1);
+        }
+
+        return ResponseEntity.ok(rows);
     }
 }
