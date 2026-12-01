@@ -41,6 +41,7 @@ public class DeploymentController {
     @Autowired private RepositoryCommitRepository commits;
     @Autowired private DeploymentRepository deployments;
     @Autowired private DeploymentLogRepository deploymentLogs;
+    @Autowired private RepoEnvVarRepository repoEnvVars;
     @Autowired private GitObjectRepository gitObjects;
     @Autowired private UserRepository users;
     @Autowired private com.mygit.backend.service.RepositoryLookupService repoLookup;
@@ -1084,8 +1085,9 @@ public class DeploymentController {
         byte[] raw = resolveRawFileBytes(r, matched);
         byte[] content;
         if (mime.startsWith("text/html")) {
-            String html = new String(raw, StandardCharsets.UTF_8);
-            content = rewriteHtmlPaths(html, owner, repo).getBytes(StandardCharsets.UTF_8);
+            String html = rewriteHtmlPaths(new String(raw, StandardCharsets.UTF_8), owner, repo);
+            html = injectPublicEnvScript(html, r.getId());
+            content = html.getBytes(StandardCharsets.UTF_8);
         } else if (mime.startsWith("text/css")) {
             String css = new String(raw, StandardCharsets.UTF_8);
             content = rewriteCssPaths(css, owner, repo).getBytes(StandardCharsets.UTF_8);
@@ -1096,6 +1098,29 @@ public class DeploymentController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, mime)
                 .body(content);
+    }
+
+    private String injectPublicEnvScript(String html, Long repoId) {
+        List<RepoEnvVar> publicVars = repoEnvVars.findByRepositoryIdOrderByEnvKeyAsc(repoId)
+                .stream()
+                .filter(v -> !v.isSecret())
+                .toList();
+        if (publicVars.isEmpty()) return html;
+        try {
+            Map<String, String> map = new LinkedHashMap<>();
+            for (RepoEnvVar v : publicVars) {
+                map.put(v.getEnvKey(), v.getEnvValue());
+            }
+            String json = new ObjectMapper().writeValueAsString(map).replace("</", "<\\/");
+            String script = "<script>window.__MYGIT_ENV__=" + json + ";</script>";
+            int headIdx = html.toLowerCase(Locale.ROOT).indexOf("</head>");
+            if (headIdx >= 0) {
+                return html.substring(0, headIdx) + script + html.substring(headIdx);
+            }
+            return script + html;
+        } catch (Exception e) {
+            return html;
+        }
     }
 
     /**
